@@ -213,7 +213,15 @@ static TLS_CFG: Mutex<Option<(Vec<String>, Arc<rustls::ServerConfig>)>> = Mutex:
 
 /// HTTPS 配置。本机 IP 变了就用同一个根证书重新签发服务器证书（手机不用重装证书）
 fn tls_config() -> Option<Arc<rustls::ServerConfig>> {
-    let mut sans = vec![util::primary_ip(), "127.0.0.1".to_string(), "localhost".to_string()];
+    let mut sans = util::lan_ips();
+    if sans.is_empty() {
+        sans.push(util::primary_ip());
+    }
+    for extra in ["127.0.0.1", "localhost"] {
+        if !sans.iter().any(|s| s == extra) {
+            sans.push(extra.to_string());
+        }
+    }
     if let Ok(h) = std::env::var("COMPUTERNAME") {
         if !h.is_empty() && h.is_ascii() {
             sans.push(h.to_ascii_lowercase());
