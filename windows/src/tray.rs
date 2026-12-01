@@ -128,6 +128,19 @@ fn set_login(on: bool) {
 
 // ---------- 托盘 ----------
 
+fn load_tray_icon() -> HICON {
+    unsafe {
+        let hinst = GetModuleHandleW(std::ptr::null());
+        let cx = GetSystemMetrics(SM_CXSMICON);
+        let cy = GetSystemMetrics(SM_CYSMICON);
+        let icon = LoadImageW(hinst, 1 as *const u16, IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR | LR_SHARED);
+        if !icon.is_null() {
+            return icon as HICON;
+        }
+        LoadIconW(std::ptr::null_mut(), IDI_APPLICATION)
+    }
+}
+
 fn add_icon(hwnd: HWND) {
     unsafe {
         let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
@@ -136,7 +149,7 @@ fn add_icon(hwnd: HWND) {
         nid.uID = 1;
         nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         nid.uCallbackMessage = WM_TRAY;
-        nid.hIcon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
+        nid.hIcon = load_tray_icon();
         let tip = wide("PC 遥控（iPhone / iPad 遥控这台电脑）");
         nid.szTip[..tip.len().min(127)].copy_from_slice(&tip[..tip.len().min(127)]);
         Shell_NotifyIconW(NIM_ADD, &nid);

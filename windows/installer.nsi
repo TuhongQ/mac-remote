@@ -14,6 +14,8 @@ VIAddVersionKey "FileVersion" "${PRODUCT_VERSION}"
 VIAddVersionKey "LegalCopyright" "PC Remote contributors"
 
 !define MUI_ABORTWARNING
+!define MUI_ICON "assets/icon.ico"
+!define MUI_UNICON "assets/icon.ico"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\PCRemote.exe"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
@@ -42,6 +44,7 @@ Section "PC Remote"
   CreateShortcut "$SMPROGRAMS\PC Remote\PC Remote.lnk" "$INSTDIR\PCRemote.exe"
   CreateShortcut "$SMPROGRAMS\PC Remote\Apple TV Remote.lnk" "$INSTDIR\AppleTVRemote.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PCRemote" "DisplayName" "PC Remote"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PCRemote" "DisplayIcon" "$INSTDIR\PCRemote.exe,0"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PCRemote" "DisplayVersion" "${PRODUCT_VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PCRemote" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PCRemote" "UninstallString" '"$INSTDIR\Uninstall.exe"'
