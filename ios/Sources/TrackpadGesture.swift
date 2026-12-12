@@ -8,7 +8,7 @@ enum TrackpadAction: Equatable {
     case release
     case scroll(CGPoint, at: CGPoint, starting: Bool)
     case endScroll
-    case zoom(Int)
+    case pinch(CGFloat, from: CGPoint, to: CGPoint, remoteZoomSteps: Int)
     case key(String)
     case mission
     case reveal
@@ -61,7 +61,8 @@ struct TrackpadGesture<Finger: Hashable> {
         guard mode != .ignored, !points.isEmpty else { return [] }
         for (id, point) in fingers where points[id] != nil { points[id] = point }
         let center = Self.centroid(points)
-        let delta = Self.subtract(center, lastCenter)
+        let previousCenter = lastCenter
+        let delta = Self.subtract(center, previousCenter)
         let fromStart = Self.subtract(center, anchor)
         let elapsed = min(max(time - updatedAt, 0.008), 0.1)
         updatedAt = time
@@ -82,10 +83,10 @@ struct TrackpadGesture<Finger: Hashable> {
                 let lengths = Self.length(a) * Self.length(b)
                 let direction = lengths > 9 ? (a.x * b.x + a.y * b.y) / lengths : 0
                 if (direction < -0.3 && abs(change) >= 10) ||
-                    (direction < 0.5 && abs(change) > 18 && abs(change) > 2 * pan) {
+                    (direction < 0.5 && abs(change) > 18 && abs(change) > 1.7 * pan) {
                     mode = .zoom
                     previousSpacing = spacing
-                    return zoom(change)
+                    return pinch(from: initialSpacing, to: previousSpacing, previous: anchor, center: center)
                 }
                 guard pan >= 6, abs(change) < max(8, pan) || direction > 0.3 || pan >= 15 else { return [] }
                 mode = .scroll
@@ -107,9 +108,9 @@ struct TrackpadGesture<Finger: Hashable> {
             return [.scroll(delta, at: center, starting: false)]
         case .zoom:
             let distance = spacing
-            let change = distance - previousSpacing
+            let before = previousSpacing
             previousSpacing = distance
-            return zoom(change)
+            return pinch(from: before, to: distance, previous: previousCenter, center: center)
         default:
             return []
         }
@@ -160,11 +161,12 @@ struct TrackpadGesture<Finger: Hashable> {
         }
     }
 
-    private mutating func zoom(_ delta: CGFloat) -> [TrackpadAction] {
-        zoomTravel += delta
+    private mutating func pinch(from before: CGFloat, to after: CGFloat,
+                                previous: CGPoint, center: CGPoint) -> [TrackpadAction] {
+        zoomTravel += after - before
         let steps = Int(zoomTravel / 36)
         zoomTravel -= CGFloat(steps) * 36
-        return steps == 0 ? [] : [.zoom(steps)]
+        return [.pinch(max(after, 1) / max(before, 1), from: previous, to: center, remoteZoomSteps: steps)]
     }
 
     private var spacing: CGFloat {

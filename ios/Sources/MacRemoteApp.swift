@@ -15,7 +15,7 @@ struct MacRemoteApp: App {
 }
 
 private enum RemoteSheet: String, Identifiable {
-    case devices, keyboard, shortcuts, trackpadSettings
+    case devices, keyboard, shortcuts, trackpadSettings, voiceInput
     var id: String { rawValue }
 }
 
@@ -26,8 +26,11 @@ private struct RemoteView: View {
     @State private var sheet: RemoteSheet?
     @State private var shownInitialDevices = false
     @State private var keyboardDraft = ""
+    @State private var voiceDraft = ""
     @State private var blanked = false
     @State private var resumeVideo = false
+    @State private var screenMagnified = false
+    @State private var zoomReset = 0
     @State private var priorBrightness: CGFloat?
     @AppStorage("trackpadFullScreen") private var fullScreen = false
     @AppStorage("trackpadSensitivity") private var sensitivity = 1.0
@@ -68,6 +71,8 @@ private struct RemoteView: View {
                 DevicesView(remote: remote, discovery: discovery)
             case .keyboard:
                 KeyboardView(remote: remote, text: $keyboardDraft)
+            case .voiceInput:
+                VoiceInputView(remote: remote, draft: $voiceDraft)
             case .shortcuts:
                 ShortcutsView(remote: remote)
             case .trackpadSettings:
@@ -103,8 +108,12 @@ private struct RemoteView: View {
         }
         .onChange(of: remote.connected) { connected in
             if connected && immersive && darkenFullScreen { setBlanked(true) }
-            if !connected { setBlanked(false) }
+            if !connected {
+                screenMagnified = false
+                setBlanked(false)
+            }
         }
+        .onChange(of: remote.showScreen) { if !$0 { screenMagnified = false } }
         .onChange(of: darkenFullScreen) { enabled in
             if immersive { setBlanked(enabled) }
         }
@@ -170,6 +179,10 @@ private struct RemoteView: View {
                 Label("设备", systemImage: "display.2")
             }
             .buttonStyle(.bordered)
+            Button { sheet = .voiceInput } label: { Image(systemName: "mic") }
+                .buttonStyle(.bordered)
+                .disabled(!remote.connected)
+                .accessibilityLabel("中文语音输入")
             airMouseButton
             Button { sheet = .trackpadSettings } label: {
                 Image(systemName: "gearshape")
@@ -243,7 +256,8 @@ private struct RemoteView: View {
                 .allowsHitTesting(false)
             }
             TouchSurface(remote: remote, sensitivity: sensitivity, threeFingerDrag: threeFingerDrag,
-                         blanked: useBlackScreen) { setBlanked(false) }
+                         blanked: useBlackScreen, zoomReset: zoomReset,
+                         magnified: { screenMagnified = $0 }, reveal: { setBlanked(false) })
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .clipShape(RoundedRectangle(cornerRadius: immersive ? 0 : 20))
@@ -257,6 +271,21 @@ private struct RemoteView: View {
         .overlay(alignment: .topTrailing) {
             if immersive && !useBlackScreen { fullScreenToolbar.padding(10) }
         }
+        .overlay(alignment: .bottomTrailing) {
+            if remote.showScreen && screenMagnified && !useBlackScreen {
+                Button {
+                    screenMagnified = false
+                    zoomReset += 1
+                } label: {
+                    Text("1×").font(.subheadline.weight(.semibold))
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .background(.regularMaterial, in: Capsule())
+                .accessibilityLabel("恢复原始画面大小")
+                .padding(12)
+            }
+        }
     }
 
     private var fullScreenToolbar: some View {
@@ -266,6 +295,8 @@ private struct RemoteView: View {
             }
             .disabled(!remote.connected)
             fullScreenAction("键盘", "keyboard") { sheet = .keyboard }
+                .disabled(!remote.connected)
+            fullScreenAction("中文语音输入", "mic") { sheet = .voiceInput }
                 .disabled(!remote.connected)
             fullScreenAction(airMouseTitle, "gyroscope") { remote.toggleAirMouse() }
                 .foregroundStyle(remote.airMouseEnabled ? accent : Color.primary)

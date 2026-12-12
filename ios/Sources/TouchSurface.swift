@@ -7,6 +7,8 @@ struct TouchSurface: UIViewRepresentable {
     let sensitivity: Double
     let threeFingerDrag: Bool
     let blanked: Bool
+    let zoomReset: Int
+    let magnified: (Bool) -> Void
     let reveal: () -> Void
 
     func makeUIView(context: Context) -> SurfaceView {
@@ -14,7 +16,8 @@ struct TouchSurface: UIViewRepresentable {
     }
 
     func updateUIView(_ view: SurfaceView, context: Context) {
-        view.update(sensitivity: sensitivity, threeFingerDrag: threeFingerDrag, blanked: blanked, reveal: reveal)
+        view.update(sensitivity: sensitivity, threeFingerDrag: threeFingerDrag, blanked: blanked,
+                    zoomReset: zoomReset, magnified: magnified, reveal: reveal)
     }
 }
 
@@ -33,6 +36,10 @@ final class SurfaceView: UIView {
     private var dragging = false
     private var scrollStarted = false
     private var direct = false
+    private var viewport = ScreenViewport()
+    private var panningViewport = false
+    private var zoomReset = 0
+    private var magnified: ((Bool) -> Void)?
 
     init(remote: RemoteController) {
         self.remote = remote
@@ -56,17 +63,18 @@ final class SurfaceView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        imageView.frame = bounds
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        remote.videoLayer.frame = bounds
-        CATransaction.commit()
-        drawCursor()
+        layoutMedia()
     }
 
-    func update(sensitivity: Double, threeFingerDrag: Bool, blanked: Bool, reveal: @escaping () -> Void) {
+    func update(sensitivity: Double, threeFingerDrag: Bool, blanked: Bool, zoomReset: Int,
+                magnified: @escaping (Bool) -> Void, reveal: @escaping () -> Void) {
         self.sensitivity = CGFloat(sensitivity)
         self.reveal = reveal
+        self.magnified = magnified
+        if self.zoomReset != zoomReset || !remote.showScreen || !remote.connected || blanked {
+            viewport = ScreenViewport()
+        }
+        self.zoomReset = zoomReset
         let newDirect = remote.showScreen && remote.directTouch && !blanked
         if newDirect != direct || blanked != self.blanked || threeFingerDrag != self.threeFingerDrag || !remote.connected {
             cancelGesture()
@@ -83,7 +91,7 @@ final class SurfaceView: UIView {
         ] : nil
         remote.videoLayer.isHidden = blanked || !remote.showScreen || !remote.useVideo
         imageView.image = !blanked && remote.showScreen && !remote.useVideo ? remote.jpeg : nil
-        drawCursor()
+        layoutMedia()
     }
 
     override func willMove(toWindow newWindow: UIWindow?) {
@@ -92,36 +100,63 @@ final class SurfaceView: UIView {
     }
 
     private var artworkRect: CGRect? {
-        let pixels = remote.videoSize
-        guard remote.videoReady, pixels.width > 0, pixels.height > 0,
-              bounds.width > 0, bounds.height > 0 else { return nil }
-        let scale = min(bounds.width / pixels.width, bounds.height / pixels.height)
-        let size = CGSize(width: pixels.width * scale, height: pixels.height * scale)
-        return CGRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
-                      width: size.width, height: size.height)
+        ScreenViewport.aspectFit(remote.videoSize, in: bounds)
+    }
+
+    private func layoutMedia() {
+        let rect: CGRect
+        if let artwork = artworkRect {
+            viewport.constrain(artwork: artwork, bounds: bounds)
+            rect = viewport.frame(for: artwork)
+        } else {
+            rect = bounds
+        }
+        if imageView.frame != rect { imageView.frame = rect }
+        if remote.videoLayer.frame != rect {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            remote.videoLayer.frame = rect
+            CATransaction.commit()
+        }
+        drawCursor()
     }
 
     private func normalized(_ point: CGPoint) -> CGPoint? {
-        guard let rect = artworkRect, rect.contains(point) else { return nil }
-        return CGPoint(x: (point.x - rect.minX) / rect.width, y: (point.y - rect.minY) / rect.height)
+        guard remote.videoReady, let artwork = artworkRect else { return nil }
+        return viewport.normalized(point, artwork: artwork, bounds: bounds)
+    }
+
+    private func keepCursorInView() {
+        guard viewport.isMagnified, let artwork = artworkRect, let point = remote.cursor.position else { return }
+        let shown = viewport.frame(for: artwork)
+        let cursor = CGPoint(x: shown.minX + point.x * shown.width, y: shown.minY + point.y * shown.height)
+        let target = bounds.insetBy(dx: bounds.width * 0.17, dy: bounds.height * 0.17)
+        let offset = CGPoint(x: min(max(cursor.x, target.minX), target.maxX) - cursor.x,
+                             y: min(max(cursor.y, target.minY), target.maxY) - cursor.y)
+        if offset != .zero {
+            viewport.pan(by: offset, artwork: artwork, bounds: bounds)
+            layoutMedia()
+        }
     }
 
     private func drawCursor() {
-        guard !blanked, remote.showScreen, let point = remote.cursor.position, let rect = artworkRect else {
+        guard !blanked, remote.showScreen, remote.videoReady,
+              let point = remote.cursor.position, let artwork = artworkRect else {
             cursorView.isHidden = true
             return
         }
-        let artwork = remote.cursorImage ?? Self.defaultCursor
-        if cursorView.image?.cgImage !== artwork.artwork {
-            cursorView.image = UIImage(cgImage: artwork.artwork)
+        let rect = viewport.frame(for: artwork)
+        let drawing = remote.cursorImage ?? Self.defaultCursor
+        if cursorView.image?.cgImage !== drawing.artwork {
+            cursorView.image = UIImage(cgImage: drawing.artwork)
         }
-        let longEdge = max(artwork.size.width, artwork.size.height)
+        let longEdge = max(drawing.size.width, drawing.size.height)
         let displayWidth = remote.cursor.displaySize.width
         let scale = displayWidth > 0 ? rect.width / displayWidth : 1
         let gain = min(max(scale, 18 / longEdge), 56 / longEdge)
-        cursorView.frame = CGRect(x: rect.minX + point.x * rect.width - artwork.hotspot.x * gain,
-                                  y: rect.minY + point.y * rect.height - artwork.hotspot.y * gain,
-                                  width: artwork.size.width * gain, height: artwork.size.height * gain)
+        cursorView.frame = CGRect(x: rect.minX + point.x * rect.width - drawing.hotspot.x * gain,
+                                  y: rect.minY + point.y * rect.height - drawing.hotspot.y * gain,
+                                  width: drawing.size.width * gain, height: drawing.size.height * gain)
         cursorView.isHidden = false
     }
 
@@ -208,6 +243,7 @@ final class SurfaceView: UIView {
                     let speed = hypot(delta.x, delta.y) / elapsed
                     let gain = sensitivity * (1.1 + min(speed / 1200, 2))
                     remote.movePointer(dx: delta.x * gain, dy: delta.y * gain)
+                    keepCursorInView()
                 }
             case .press(let anchor):
                 if direct {
@@ -219,6 +255,12 @@ final class SurfaceView: UIView {
             case .release:
                 if dragging { remote.send(["t": "up", "b": "left"]); dragging = false }
             case .scroll(let delta, let point, let starting):
+                if starting { panningViewport = remote.showScreen && viewport.isMagnified }
+                if panningViewport, let artwork = artworkRect {
+                    viewport.pan(by: delta, artwork: artwork, bounds: bounds)
+                    layoutMedia()
+                    continue
+                }
                 if starting {
                     if direct {
                         guard let position = normalized(point) else { continue }
@@ -230,12 +272,21 @@ final class SurfaceView: UIView {
                     remote.send(["t": "scroll", "dx": delta.x, "dy": delta.y, "p": starting ? 1 : 2])
                 }
             case .endScroll:
+                panningViewport = false
                 if scrollStarted {
                     remote.send(["t": "scroll", "dx": 0, "dy": 0, "p": 4])
                     scrollStarted = false
                 }
-            case .zoom(let steps):
-                for _ in 0..<min(abs(steps), 5) { remote.key(steps > 0 ? "cmd+=" : "cmd+-") }
+            case .pinch(let multiplier, let previous, let center, let steps):
+                if remote.showScreen {
+                    guard remote.videoReady, let artwork = artworkRect else { continue }
+                    let wasMagnified = viewport.isMagnified
+                    viewport.pinch(by: multiplier, from: previous, to: center, artwork: artwork, bounds: bounds)
+                    if wasMagnified != viewport.isMagnified { magnified?(viewport.isMagnified) }
+                    layoutMedia()
+                } else {
+                    for _ in 0..<min(abs(steps), 5) { remote.key(steps > 0 ? "cmd+=" : "cmd+-") }
+                }
             case .key(let key):
                 remote.key(key)
             case .mission:

@@ -4,7 +4,7 @@
 
 Mac 上运行一个菜单栏 App，手机 / iPad 用 Safari 打开一个网页就能用，不用装 App。全部在局域网内完成，不经过任何服务器。
 
-- 📱 [iPhone 原生版](ios/README.md) 支持 iOS 16.1+、全屏触控板、黑屏常亮和空中鼠标。[下载 1.0.3 IPA](https://github.com/TuhongQ/mac-remote/releases/tag/ios-v1.0.3)
+- 📱 [iPhone 原生版](ios/README.md) 支持 iOS 16.1+、全屏触控板、黑屏常亮和空中鼠标。[下载 1.0.4 IPA](https://github.com/TuhongQ/mac-remote/releases/tag/ios-v1.0.4)
 - 📖 [使用说明](docs/使用说明.md)：安装、授权、每个功能怎么用、设置项、常见问题
 - 🛠 [开发说明](docs/开发说明.md)：架构、模块实现、通信协议、调试方法、怎么扩展
 
