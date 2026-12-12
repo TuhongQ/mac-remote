@@ -36,6 +36,7 @@ private struct RemoteView: View {
     @AppStorage("trackpadSensitivity") private var sensitivity = 1.0
     @AppStorage("threeFingerDrag") private var threeFingerDrag = true
     @AppStorage("darkenFullScreen") private var darkenFullScreen = false
+    @AppStorage("adaptMacDisplay") private var adaptMacDisplay = true
 
     private var immersive: Bool { fullScreen && remote.current != nil }
     private var useBlackScreen: Bool { immersive && blanked }
@@ -77,7 +78,8 @@ private struct RemoteView: View {
                 ShortcutsView(remote: remote)
             case .trackpadSettings:
                 TrackpadSettings(fullScreen: $fullScreen, sensitivity: $sensitivity,
-                                 darkenFullScreen: $darkenFullScreen, threeFingerDrag: $threeFingerDrag)
+                                 darkenFullScreen: $darkenFullScreen, threeFingerDrag: $threeFingerDrag,
+                                 adaptMacDisplay: $adaptMacDisplay)
             }
         }
         .alert("Mac 遥控", isPresented: Binding(get: { remote.notice != nil }, set: { if !$0 { remote.notice = nil } })) {
@@ -92,6 +94,7 @@ private struct RemoteView: View {
             }
             remote.setFullScreenAwake(immersive)
             remote.setMotionSensitivity(sensitivity)
+            remote.setMacDisplayAdaptation(adaptMacDisplay)
             updatePhase(phase)
         }
         .onChange(of: phase) { updatePhase($0) }
@@ -101,6 +104,7 @@ private struct RemoteView: View {
             if sheet != nil { restoreBrightness() }
         }
         .onChange(of: sensitivity) { remote.setMotionSensitivity($0) }
+        .onChange(of: adaptMacDisplay) { remote.setMacDisplayAdaptation($0) }
         .onChange(of: immersive) { immersive in
             remote.setFullScreenAwake(immersive)
             if immersive && darkenFullScreen { setBlanked(true) }
@@ -131,7 +135,7 @@ private struct RemoteView: View {
         } else {
             blanked = false
             restoreBrightness()
-            if resumeVideo { remote.showScreen = true }
+            if resumeVideo && remote.connected { remote.showScreen = true }
             resumeVideo = false
         }
     }
@@ -257,6 +261,7 @@ private struct RemoteView: View {
             }
             TouchSurface(remote: remote, sensitivity: sensitivity, threeFingerDrag: threeFingerDrag,
                          blanked: useBlackScreen, zoomReset: zoomReset,
+                         monitorsViewport: sheet == nil && phase == .active && !useBlackScreen,
                          magnified: { screenMagnified = $0 }, reveal: { setBlanked(false) })
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -381,6 +386,7 @@ private struct TrackpadSettings: View {
     @Binding var sensitivity: Double
     @Binding var darkenFullScreen: Bool
     @Binding var threeFingerDrag: Bool
+    @Binding var adaptMacDisplay: Bool
 
     var body: some View {
         NavigationStack {
@@ -390,6 +396,11 @@ private struct TrackpadSettings: View {
                     Toggle("全屏时黑屏常亮", isOn: $darkenFullScreen)
                 } footer: {
                     Text("黑屏时，长按屏幕左上角约一秒恢复显示。")
+                }
+                Section {
+                    Toggle("投屏时适配 Mac 显示器", isOn: $adaptMacDisplay)
+                } footer: {
+                    Text("仅在查看电脑画面时调整 Mac 显示比例。结束投屏后恢复。")
                 }
                 Section {
                     LabeledContent("触控板灵敏度", value: "\(Int((sensitivity * 100).rounded()))%")

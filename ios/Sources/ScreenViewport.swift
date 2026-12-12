@@ -49,6 +49,21 @@ struct ScreenViewport {
         offset.y = boundedOrigin(rendered.minY, size: rendered.height, low: bounds.minY, high: bounds.maxY) - artwork.minY
     }
 
+    func verticalProgress(artwork: CGRect, bounds: CGRect) -> CGFloat? {
+        let rendered = frame(for: artwork)
+        let travel = rendered.height - bounds.height
+        guard travel > 1 else { return nil }
+        return min(max((bounds.minY - rendered.minY) / travel, 0), 1)
+    }
+
+    mutating func setVerticalProgress(_ progress: CGFloat, artwork: CGRect, bounds: CGRect) {
+        let rendered = frame(for: artwork)
+        let travel = rendered.height - bounds.height
+        guard isMagnified, travel > 1 else { return }
+        let desiredTop = bounds.minY - min(max(progress, 0), 1) * travel
+        pan(by: CGPoint(x: 0, y: desiredTop - rendered.minY), artwork: artwork, bounds: bounds)
+    }
+
     func normalized(_ point: CGPoint, artwork: CGRect, bounds: CGRect) -> CGPoint? {
         let shown = frame(for: artwork)
         guard bounds.contains(point), shown.contains(point) else { return nil }

@@ -50,6 +50,10 @@ final class RemoteController: ObservableObject {
     private var heartbeat: Task<Void, Never>?
     private var reconnect: Task<Void, Never>?
     private var screenTimeout: Task<Void, Never>?
+    private var screenResize: Task<Void, Never>?
+    private var screenProfile: ScreenStreamProfile?
+    private var viewMetrics: ScreenStreamProfile.Viewport?
+    private var adaptMacDisplay = true
     private var renderCheck: Task<Void, Never>?
     private var textTimeout: Task<Void, Never>?
     private var supportsTextReceipt = false
@@ -175,6 +179,7 @@ final class RemoteController: ObservableObject {
     }
 
     func connect(_ computer: SavedComputer, rememberAfterHandshake: Bool = false) {
+        if current?.id != computer.id { showScreen = false }
         stopConnection()
         current = computer
         pendingSave = rememberAfterHandshake
@@ -198,6 +203,7 @@ final class RemoteController: ObservableObject {
     }
 
     func disconnect() {
+        showScreen = false
         stopConnection()
         current = nil
         pendingSave = false
@@ -260,6 +266,9 @@ final class RemoteController: ObservableObject {
     }
 
     private func stopConnection() {
+        screenResize?.cancel()
+        screenResize = nil
+        screenProfile = nil
         reconnect?.cancel()
         reconnect = nil
         heartbeat?.cancel()
@@ -428,24 +437,58 @@ final class RemoteController: ObservableObject {
         subscribe(video: !useVideo)
     }
 
+    func updateViewport(points: CGSize, nativeScale: CGFloat) {
+        guard let metrics = ScreenStreamProfile.Viewport(points: points, nativeScale: nativeScale),
+              metrics != viewMetrics else { return }
+        viewMetrics = metrics
+        scheduleProfileRefresh()
+    }
+
+    func setMacDisplayAdaptation(_ enabled: Bool) {
+        guard enabled != adaptMacDisplay else { return }
+        adaptMacDisplay = enabled
+        scheduleProfileRefresh()
+    }
+
+    private func scheduleProfileRefresh() {
+        guard active, connected, showScreen else { return }
+        screenResize?.cancel()
+        screenResize = Task { @MainActor [weak self] in
+            // Wait for rotation, split-screen resizing and toolbar changes to settle.
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let self, self.active, self.connected, self.showScreen else { return }
+            self.screenResize = nil
+            self.subscribe(video: self.useVideo)
+        }
+    }
+
     private func updateStream() {
         updateWakeState()
         if showScreen && connected {
             subscribe(video: true)
         } else {
+            screenResize?.cancel()
+            screenResize = nil
+            screenProfile = nil
             resetVideo()
-            send(["t": "screen", "on": false])
+            send(ScreenStreamProfile.stopMessage)
         }
     }
 
     private func subscribe(video: Bool) {
+        guard active, showScreen, connected else { return }
+        let profile = ScreenStreamProfile(viewport: viewMetrics, video: video, windows: windows,
+                                          adaptMac: adaptMacDisplay, tablet: UIDevice.current.userInterfaceIdiom == .pad)
+        guard screenProfile != profile else { return }
+        screenResize?.cancel()
+        screenResize = nil
+        screenProfile = profile
         resetVideo()
         useVideo = video
-        let width = UIDevice.current.userInterfaceIdiom == .pad ? (video ? 1920 : 1440) : (video ? 1280 : 1000)
-        send(["t": "screen", "on": true, "w": width,
-              "fps": video ? 30 : 15, "ack": true, "codec": video ? "h264" : "jpeg", "cursor": !windows])
+        send(profile.message)
         screenTimeout = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(video ? 4 : 6))
+            let timeout = profile.fitWidth == nil ? (video ? 4 : 6) : 7
+            try? await Task.sleep(for: .seconds(timeout))
             guard !Task.isCancelled, let self, self.showScreen, self.connected, !self.videoReady else { return }
             if video {
                 self.subscribe(video: false)

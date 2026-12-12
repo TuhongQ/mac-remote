@@ -801,8 +801,10 @@ func handleRemote(_ m: [String: Any], _ s: WebSocketSession) {
         if m["on"] as? Bool == true {
             ScreenStreamer.shared.subscribe(s, width: Int(num(m["w"])), fps: Int(num(m["fps"])),
                                             ack: m["ack"] as? Bool == true, video: m["codec"] as? String == "h264")
-            if let f = m["fit"] as? [String: Any], num(f["w"]) > 0, num(f["h"]) > 0 {
-                // 让 Mac 改用这台设备的屏幕比例（铺满不留黑边）
+            if let f = m["fit"] as? [String: Any],
+               (1...8192).contains(num(f["w"])), (1...8192).contains(num(f["h"])),
+               ScreenStreamer.shared.hasPermission {
+                // 只有能共享画面时才临时调整 Mac 的显示比例。
                 fitter.request(me, w: Int(num(f["w"])), h: Int(num(f["h"])))
             } else {
                 fitter.release(me, after: 0.5)

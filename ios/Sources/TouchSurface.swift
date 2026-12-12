@@ -8,6 +8,7 @@ struct TouchSurface: UIViewRepresentable {
     let threeFingerDrag: Bool
     let blanked: Bool
     let zoomReset: Int
+    let monitorsViewport: Bool
     let magnified: (Bool) -> Void
     let reveal: () -> Void
 
@@ -17,7 +18,7 @@ struct TouchSurface: UIViewRepresentable {
 
     func updateUIView(_ view: SurfaceView, context: Context) {
         view.update(sensitivity: sensitivity, threeFingerDrag: threeFingerDrag, blanked: blanked,
-                    zoomReset: zoomReset, magnified: magnified, reveal: reveal)
+                    zoomReset: zoomReset, monitorsViewport: monitorsViewport, magnified: magnified, reveal: reveal)
     }
 }
 
@@ -26,6 +27,7 @@ final class SurfaceView: UIView {
     private let remote: RemoteController
     private let imageView = UIImageView()
     private let cursorView = UIImageView()
+    private let scrollRail = ScreenScrollRail()
     private var cursorSubscription: AnyCancellable?
     private var sensitivity: CGFloat = 1
     private var threeFingerDrag = true
@@ -39,6 +41,7 @@ final class SurfaceView: UIView {
     private var viewport = ScreenViewport()
     private var panningViewport = false
     private var zoomReset = 0
+    private var monitorsViewport = false
     private var magnified: ((Bool) -> Void)?
 
     init(remote: RemoteController) {
@@ -54,6 +57,21 @@ final class SurfaceView: UIView {
         cursorView.isUserInteractionEnabled = false
         cursorView.isAccessibilityElement = false
         addSubview(cursorView)
+        addSubview(scrollRail)
+        scrollRail.onWheel = { [weak self] delta, starting in
+            guard let self else { return }
+            if starting { self.cancelGesture() }
+            let distance = min(max(self.bounds.height, 240), 800)
+            self.remote.send(["t": "scroll", "dx": 0, "dy": -delta * distance, "p": starting ? 1 : 2])
+        }
+        scrollRail.onWheelEnd = { [weak self] in
+            self?.remote.send(["t": "scroll", "dx": 0, "dy": 0, "p": 4])
+        }
+        scrollRail.onViewportPosition = { [weak self] progress in
+            guard let self, let artwork = self.artworkRect else { return }
+            self.viewport.setVerticalProgress(progress, artwork: artwork, bounds: self.bounds)
+            self.layoutMedia()
+        }
         cursorSubscription = remote.cursorUpdates.sink { [weak self] in self?.drawCursor() }
         isAccessibilityElement = true
         accessibilityLabel = "遥控触控区"
@@ -63,14 +81,22 @@ final class SurfaceView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        reportViewport()
+        let railHeight = min(max(bounds.height * 0.36, 148), 205, max(bounds.height - 12, 0))
+        scrollRail.frame = CGRect(x: bounds.maxX - 53, y: bounds.midY - railHeight / 2,
+                                  width: 44, height: railHeight)
         layoutMedia()
     }
 
     func update(sensitivity: Double, threeFingerDrag: Bool, blanked: Bool, zoomReset: Int,
-                magnified: @escaping (Bool) -> Void, reveal: @escaping () -> Void) {
+                monitorsViewport: Bool, magnified: @escaping (Bool) -> Void, reveal: @escaping () -> Void) {
         self.sensitivity = CGFloat(sensitivity)
         self.reveal = reveal
         self.magnified = magnified
+        if monitorsViewport != self.monitorsViewport {
+            self.monitorsViewport = monitorsViewport
+            reportViewport()
+        }
         if self.zoomReset != zoomReset || !remote.showScreen || !remote.connected || blanked {
             viewport = ScreenViewport()
         }
@@ -99,6 +125,11 @@ final class SurfaceView: UIView {
         super.willMove(toWindow: newWindow)
     }
 
+    private func reportViewport() {
+        guard monitorsViewport, let screen = window?.screen else { return }
+        remote.updateViewport(points: bounds.size, nativeScale: screen.nativeScale)
+    }
+
     private var artworkRect: CGRect? {
         ScreenViewport.aspectFit(remote.videoSize, in: bounds)
     }
@@ -119,6 +150,9 @@ final class SurfaceView: UIView {
             CATransaction.commit()
         }
         drawCursor()
+        let position = artworkRect.flatMap { viewport.verticalProgress(artwork: $0, bounds: bounds) }
+        scrollRail.update(visible: !blanked && remote.showScreen && remote.videoReady && remote.connected,
+                          viewportPosition: position)
     }
 
     private func normalized(_ point: CGPoint) -> CGPoint? {
