@@ -269,7 +269,13 @@ private struct RemoteView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea(edges: immersive ? .all : [])
         .overlay(alignment: .topTrailing) {
-            if immersive && !useBlackScreen { fullScreenToolbar.padding(10) }
+            if immersive && !useBlackScreen {
+                ViewThatFits(in: .horizontal) {
+                    fullScreenToolbar.fixedSize(horizontal: true, vertical: false)
+                    compactFullScreenToolbar
+                }
+                .padding(10)
+            }
         }
         .overlay(alignment: .bottomTrailing) {
             if remote.showScreen && screenMagnified && !useBlackScreen {
@@ -310,6 +316,32 @@ private struct RemoteView: View {
         .background(.regularMaterial, in: Capsule())
     }
 
+    private var compactFullScreenToolbar: some View {
+        HStack(spacing: 2) {
+            Menu {
+                Button(remote.showScreen ? "关闭电脑画面" : "显示电脑画面") {
+                    remote.showScreen.toggle()
+                }
+                .disabled(!remote.connected)
+                Button("键盘") { sheet = .keyboard }
+                    .disabled(!remote.connected)
+                Button("中文语音输入") { sheet = .voiceInput }
+                    .disabled(!remote.connected)
+                Button(airMouseTitle) { remote.toggleAirMouse() }
+                    .disabled(!remote.connected)
+                Button("黑屏常亮") { setBlanked(true) }
+                    .disabled(!remote.connected)
+                Button("触控板设置") { sheet = .trackpadSettings }
+            } label: {
+                Image(systemName: "ellipsis").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("遥控工具")
+            fullScreenAction("退出全屏", "arrow.down.right.and.arrow.up.left") { fullScreen = false }
+        }
+        .padding(3)
+        .background(.regularMaterial, in: Capsule())
+    }
+
     private func fullScreenAction(_ title: String, _ symbol: String, run: @escaping () -> Void) -> some View {
         Button(action: run) {
             Image(systemName: symbol)
@@ -331,12 +363,15 @@ private struct RemoteView: View {
 
     private func action(_ title: String, _ icon: String, run: @escaping () -> Void) -> some View {
         Button(action: run) {
-            Label(title, systemImage: icon)
-                .labelStyle(.titleAndIcon)
-                .font(.caption.weight(.medium))
-                .frame(maxWidth: .infinity, minHeight: 38)
+            ViewThatFits(in: .horizontal) {
+                Label(title, systemImage: icon).fixedSize(horizontal: true, vertical: false)
+                Image(systemName: icon)
+            }
+            .font(.caption.weight(.medium))
+            .frame(maxWidth: .infinity, minHeight: 38)
         }
         .buttonStyle(.bordered)
+        .accessibilityLabel(title)
     }
 }
 

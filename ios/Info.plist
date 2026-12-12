@@ -9,16 +9,23 @@
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>MacRemote</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0.4</string>
-  <key>CFBundleVersion</key><string>5</string>
+  <key>CFBundleShortVersionString</key><string>1.0.5</string>
+  <key>CFBundleVersion</key><string>6</string>
   <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
   <key>MinimumOSVersion</key><string>16.1</string>
   <key>LSRequiresIPhoneOS</key><true/>
-  <key>UIDeviceFamily</key><array><integer>1</integer></array>
+  <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
   <key>UILaunchScreen</key><dict/>
   <key>UISupportedInterfaceOrientations</key>
   <array>
     <string>UIInterfaceOrientationPortrait</string>
+    <string>UIInterfaceOrientationLandscapeLeft</string>
+    <string>UIInterfaceOrientationLandscapeRight</string>
+  </array>
+  <key>UISupportedInterfaceOrientations~ipad</key>
+  <array>
+    <string>UIInterfaceOrientationPortrait</string>
+    <string>UIInterfaceOrientationPortraitUpsideDown</string>
     <string>UIInterfaceOrientationLandscapeLeft</string>
     <string>UIInterfaceOrientationLandscapeRight</string>
   </array>
@@ -27,12 +34,17 @@
       <key>CFBundleIconFiles</key><array><string>AppIcon60</string></array>
     </dict>
   </dict>
+  <key>CFBundleIcons~ipad</key><dict>
+    <key>CFBundlePrimaryIcon</key><dict>
+      <key>CFBundleIconFiles</key><array><string>AppIcon76</string><string>AppIconPadPro</string></array>
+    </dict>
+  </dict>
   <key>NSLocalNetworkUsageDescription</key><string>查找同一 Wi-Fi 下的 Mac 遥控和 PC 遥控，并连接已配对的电脑。</string>
   <key>NSBonjourServices</key><array><string>_watchbridge._tcp</string></array>
   <key>NSCameraUsageDescription</key><string>扫码连接你要遥控的电脑。</string>
   <key>NSMicrophoneUsageDescription</key><string>在你打开语音输入时录制普通话，用于输入文字。</string>
   <key>NSSpeechRecognitionUsageDescription</key><string>把普通话转换成可发给电脑的文字。设备不支持本机识别时会使用 Apple 的语音识别服务。</string>
-  <key>NSMotionUsageDescription</key><string>读取手机转动方向，用于空中鼠标控制电脑光标。</string>
+  <key>NSMotionUsageDescription</key><string>读取设备转动方向，用于空中鼠标控制电脑光标。</string>
   <key>NSAppTransportSecurity</key><dict>
     <key>NSAllowsLocalNetworking</key><true/>
   </dict>

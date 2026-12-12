@@ -18,31 +18,31 @@ final class MandarinDictation: ObservableObject {
     private var sessionID = UUID()
     private var tapInstalled = false
     private var audioActive = false
-    private var prefix = ""
+    private var buffer = DictationTranscript()
     private var completion: ((String) -> Void)?
 
     func start(after draft: String) async {
         guard phase == .idle else { return }
         issue = nil
-        transcript = draft
-        prefix = draft.isEmpty ? "" : draft + "\n"
+        buffer = DictationTranscript(after: draft)
+        transcript = buffer.text
         let id = UUID()
         sessionID = id
         phase = .preparing
         guard let recognizer else {
-            settle(issue: "这台 iPhone 暂时不支持普通话语音识别。")
+            settle(issue: "这台设备暂时不支持普通话语音识别。")
             return
         }
         let speech = await Self.speechAuthorization()
         guard sessionID == id, !Task.isCancelled else { return }
         guard speech == .authorized else {
-            settle(issue: "请在 iPhone 的「设置 → 隐私与安全性 → 语音识别」允许 Mac 遥控。")
+            settle(issue: "请在设备的「设置 → 隐私与安全性 → 语音识别」允许 Mac 遥控。")
             return
         }
         let microphone = await Self.microphoneAuthorization()
         guard sessionID == id, !Task.isCancelled else { return }
         guard microphone else {
-            settle(issue: "请在 iPhone 的「设置 → 隐私与安全性 → 麦克风」允许 Mac 遥控。")
+            settle(issue: "请在设备的「设置 → 隐私与安全性 → 麦克风」允许 Mac 遥控。")
             return
         }
         guard recognizer.isAvailable || recognizer.supportsOnDeviceRecognition else {
@@ -55,30 +55,7 @@ final class MandarinDictation: ObservableObject {
             try audio.setCategory(.record, mode: .measurement)
             try audio.setActive(true)
             audioActive = true
-            let input = engine.inputNode
-            let format = input.outputFormat(forBus: 0)
-            guard format.sampleRate > 0, format.channelCount > 0 else {
-                settle(issue: "找不到可用的麦克风。")
-                return
-            }
-            let request = SFSpeechAudioBufferRecognitionRequest()
-            request.taskHint = .dictation
-            request.shouldReportPartialResults = true
-            request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
-            self.request = request
-            input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in request.append(buffer) }
-            tapInstalled = true
-            recognition = recognizer.recognitionTask(with: request) { [weak self] result, error in
-                let text = result?.bestTranscription.formattedString
-                let final = result?.isFinal == true
-                let failed = error != nil
-                Task { @MainActor [weak self] in
-                    self?.receive(text: text, final: final, failed: failed, id: id)
-                }
-            }
-            engine.prepare()
-            try engine.start()
-            phase = .listening
+            try beginRecognition(using: recognizer)
         } catch {
             settle(issue: "麦克风启动失败，请重试。")
         }
@@ -103,10 +80,59 @@ final class MandarinDictation: ObservableObject {
         settle(issue: nil)
     }
 
-    private func receive(text: String?, final: Bool, failed: Bool, id: UUID) {
+    private func beginRecognition(using recognizer: SFSpeechRecognizer) throws {
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            settle(issue: "找不到可用的麦克风。")
+            return
+        }
+
+        let id = UUID()
+        sessionID = id
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.taskHint = .dictation
+        request.shouldReportPartialResults = true
+        request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
+        self.request = request
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in request.append(buffer) }
+        tapInstalled = true
+        recognition = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            let capture = result?.bestTranscription
+            let text = capture?.formattedString ?? ""
+            let segments = capture?.segments ?? []
+            let timed = segments.filter { $0.timestamp.isFinite && $0.duration.isFinite && $0.duration > 0 }
+            let start = timed.first?.timestamp
+            let end = timed.last.map { $0.timestamp + $0.duration }
+            let range: Range<TimeInterval>? = if let start, let end, start >= 0, end > start {
+                start..<end
+            } else { nil }
+            let final = result?.isFinal == true
+            let failed = error != nil
+            let now = ProcessInfo.processInfo.systemUptime
+            Task { @MainActor [weak self] in
+                self?.receive(text: text, audioRange: range, final: final, failed: failed, at: now, id: id)
+            }
+        }
+        engine.prepare()
+        try engine.start()
+        phase = .listening
+    }
+
+    private func receive(text: String, audioRange: Range<TimeInterval>?, final: Bool, failed: Bool,
+                         at now: TimeInterval, id: UUID) {
         guard sessionID == id else { return }
-        if let text, !text.isEmpty { transcript = prefix + text }
-        if final || failed {
+        buffer.update(text, audioRange: audioRange, at: now)
+        if transcript != buffer.text { transcript = buffer.text }
+
+        if final && !failed && phase == .listening && buffer.hasLiveText, let recognizer {
+            buffer.finishRequest()
+            stopTap()
+            recognition = nil
+            request = nil
+            do { try beginRecognition(using: recognizer) }
+            catch { settle(issue: "已保留前面的文字，点击「继续录音」可接着说。") }
+        } else if final || failed {
             settle(issue: failed && phase != .finishing ? "识别中断，已识别的内容已保留。" : nil)
         }
     }
@@ -127,12 +153,16 @@ final class MandarinDictation: ObservableObject {
         finisher?(transcript)
     }
 
-    private func stopAudio() {
+    private func stopTap() {
         if engine.isRunning { engine.stop() }
         if tapInstalled {
             engine.inputNode.removeTap(onBus: 0)
             tapInstalled = false
         }
+    }
+
+    private func stopAudio() {
+        stopTap()
         if audioActive {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             audioActive = false
@@ -185,11 +215,15 @@ struct VoiceInputView: View {
                         .frame(minHeight: 80)
                         .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
                 } else {
-                    ScrollView {
-                        Text(draft.isEmpty ? "请开始说话" : draft)
-                            .foregroundStyle(draft.isEmpty ? Color.secondary : Color.primary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            Text(draft.isEmpty ? "请开始说话" : draft)
+                                .foregroundStyle(draft.isEmpty ? Color.secondary : Color.primary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(12)
+                            Color.clear.frame(height: 1).id("dictationEnd")
+                        }
+                        .onChange(of: draft) { _ in proxy.scrollTo("dictationEnd", anchor: .bottom) }
                     }
                     .frame(minHeight: 80)
                     .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))

@@ -25,6 +25,8 @@ cp "$source_dir/Info.plist" "$app/"
 printf 'APPL????' > "$app/PkgInfo"
 xcrun --sdk macosx swift -module-cache-path "$output/module-cache" "$source_dir/make-icon.swift" "$app/AppIcon60@3x.png"
 /usr/bin/sips -z 120 120 "$app/AppIcon60@3x.png" --out "$app/AppIcon60@2x.png" >/dev/null
+/usr/bin/sips -z 152 152 "$app/AppIcon60@3x.png" --out "$app/AppIcon76@2x.png" >/dev/null
+/usr/bin/sips -z 167 167 "$app/AppIcon60@3x.png" --out "$app/AppIconPadPro@2x.png" >/dev/null
 /usr/bin/codesign --force --sign - "$app"
 /usr/bin/codesign --verify --strict "$app"
 

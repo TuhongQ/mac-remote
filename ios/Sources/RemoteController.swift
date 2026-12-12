@@ -228,7 +228,7 @@ final class RemoteController: ObservableObject {
                 try? await Task.sleep(for: .seconds(3))
                 guard !Task.isCancelled, let self else { return }
                 if self.lastResponse.duration(to: self.clock.now) > .seconds(self.connected ? 12 : 8) {
-                    self.failed("连接超时。请确认电脑已启动遥控服务，并和 iPhone 处于同一局域网。")
+                    self.failed("连接超时。请确认电脑已启动遥控服务，并和此设备处于同一局域网。")
                     return
                 }
                 if self.connected {
@@ -441,7 +441,8 @@ final class RemoteController: ObservableObject {
     private func subscribe(video: Bool) {
         resetVideo()
         useVideo = video
-        send(["t": "screen", "on": true, "w": video ? 1280 : 1000,
+        let width = UIDevice.current.userInterfaceIdiom == .pad ? (video ? 1920 : 1440) : (video ? 1280 : 1000)
+        send(["t": "screen", "on": true, "w": width,
               "fps": video ? 30 : 15, "ack": true, "codec": video ? "h264" : "jpeg", "cursor": !windows])
         screenTimeout = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(video ? 4 : 6))
