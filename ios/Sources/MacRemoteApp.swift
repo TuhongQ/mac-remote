@@ -77,7 +77,7 @@ private struct RemoteView: View {
             case .shortcuts:
                 ShortcutsView(remote: remote)
             case .trackpadSettings:
-                TrackpadSettings(fullScreen: $fullScreen, sensitivity: $sensitivity,
+                TrackpadSettings(remote: remote, fullScreen: $fullScreen, sensitivity: $sensitivity,
                                  darkenFullScreen: $darkenFullScreen, threeFingerDrag: $threeFingerDrag,
                                  adaptMacDisplay: $adaptMacDisplay)
             }
@@ -382,6 +382,7 @@ private struct RemoteView: View {
 
 private struct TrackpadSettings: View {
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject var remote: RemoteController
     @Binding var fullScreen: Bool
     @Binding var sensitivity: Double
     @Binding var darkenFullScreen: Bool
@@ -417,6 +418,23 @@ private struct TrackpadSettings: View {
                     Toggle("三指拖动", isOn: $threeFingerDrag)
                 } footer: {
                     Text("双指滚动或捏合缩放。四指左右滑动切换桌面，上滑打开调度中心。")
+                }
+                if remote.connected && !remote.windows {
+                    Section {
+                        Toggle("连接时自动解锁", isOn: Binding(
+                            get: { remote.current?.autoUnlock == true },
+                            set: { remote.setAutoUnlock($0) }
+                        ))
+                        Button("立即解锁 Mac") { remote.requestUnlock() }
+                            .disabled(remote.unlocking)
+                    } header: {
+                        Text("解锁 \(remote.current?.name ?? "Mac")")
+                    } footer: {
+                        Text(remote.supportsUnlock
+                             ? "先在这台 Mac 的菜单栏打开「Mac 遥控 → 设置自动解锁密码」。密码保存在 Mac 的钥匙串里。"
+                             : "应使用带有「设置自动解锁密码」菜单项的 Mac 遥控服务。")
+                    }
+                    .disabled(!remote.supportsUnlock)
                 }
             }
             .navigationTitle("触控板设置")

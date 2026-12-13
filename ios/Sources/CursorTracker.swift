@@ -36,6 +36,12 @@ struct CursorTracker {
         if now >= absoluteUntil { base = point }
     }
 
+    mutating func hide() {
+        base = nil
+        absoluteUntil = 0
+        pending.removeAll(keepingCapacity: true)
+    }
+
     mutating func move(by delta: CGPoint, sequence: Int) {
         guard base != nil, displaySize.width > 0, displaySize.height > 0 else { return }
         pending.append(Move(sequence: sequence, delta: delta))

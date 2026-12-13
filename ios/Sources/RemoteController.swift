@@ -8,6 +8,7 @@ struct SavedComputer: Codable, Identifiable {
     let address: RemoteAddress
     let token: String
     let name: String
+    var autoUnlock: Bool? = nil
     var id: RemoteAddress { address }
 }
 
@@ -29,6 +30,8 @@ final class RemoteController: ObservableObject {
     @Published private(set) var connected = false
     @Published private(set) var connecting = false
     @Published private(set) var windows = false
+    @Published private(set) var supportsUnlock = false
+    @Published private(set) var unlocking = false
     @Published private(set) var status = "尚未连接"
     @Published private(set) var latency: Int?
     @Published var notice: String?
@@ -49,6 +52,7 @@ final class RemoteController: ObservableObject {
     private var saved = PairedDevices()
     private var heartbeat: Task<Void, Never>?
     private var reconnect: Task<Void, Never>?
+    private var unlockTimeout: Task<Void, Never>?
     private var screenTimeout: Task<Void, Never>?
     private var screenResize: Task<Void, Never>?
     private var screenProfile: ScreenStreamProfile?
@@ -57,6 +61,7 @@ final class RemoteController: ObservableObject {
     private var renderCheck: Task<Void, Never>?
     private var textTimeout: Task<Void, Never>?
     private var supportsTextReceipt = false
+    private var supportsLocalCursor = false
     private var textID = 0
     private var textCompletion: ((String?) -> Void)?
     private var retries = 0
@@ -65,6 +70,7 @@ final class RemoteController: ObservableObject {
     private var lastPing = ContinuousClock.now
     private var pingID = 0
     private var pendingSave = false
+    private var macLocked = false
     private var active = false
     private var fullScreenAwake = false
     private var motionSuspended = false
@@ -202,6 +208,36 @@ final class RemoteController: ObservableObject {
         persist()
     }
 
+    func setAutoUnlock(_ enabled: Bool) {
+        guard connected, supportsUnlock, var computer = current,
+              let index = saved.computers.firstIndex(where: { $0.id == computer.id }) else { return }
+        computer.autoUnlock = enabled
+        saved.computers[index] = computer
+        current = computer
+        persist()
+        if enabled && macLocked { requestUnlock() }
+    }
+
+    func requestUnlock(automatically: Bool = false) {
+        guard connected, supportsUnlock, !unlocking else { return }
+        unlocking = true
+        status = "正在解锁 Mac…"
+        send(["t": "unlock", "auto": automatically])
+        unlockTimeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(12))
+            guard !Task.isCancelled, let self else { return }
+            self.finishUnlock(status: "Mac 已连接")
+            self.notice = "Mac 尚未确认解锁。请检查电脑是否仍在唤醒状态。"
+        }
+    }
+
+    private func finishUnlock(status: String) {
+        unlockTimeout?.cancel()
+        unlockTimeout = nil
+        unlocking = false
+        self.status = status
+    }
+
     func disconnect() {
         showScreen = false
         stopConnection()
@@ -282,6 +318,12 @@ final class RemoteController: ObservableObject {
         updateWakeState()
         latency = nil
         supportsTextReceipt = false
+        supportsLocalCursor = false
+        supportsUnlock = false
+        macLocked = false
+        unlockTimeout?.cancel()
+        unlockTimeout = nil
+        unlocking = false
         finishText("连接中断，草稿已保留。")
         resetVideo()
     }
@@ -303,7 +345,10 @@ final class RemoteController: ObservableObject {
             retries = 0
             windows = message["os"] as? String == "windows"
             supportsTextReceipt = message["textReceipt"] as? Bool == true
+            supportsLocalCursor = !windows || message["localCursor"] as? Bool == true
+            supportsUnlock = !windows && message["unlock"] is Bool
             status = windows ? "Windows 已连接" : "Mac 已连接"
+            if windows { updateWindowsDesktop(message) }
             if pendingSave {
                 saved.computers.removeAll { $0.address == current.address }
                 saved.computers.insert(current, at: 0)
@@ -311,11 +356,21 @@ final class RemoteController: ObservableObject {
             }
             saved.last = current.address
             persist()
-            if message["locked"] as? Bool == true { notice = "Mac 已锁屏，请在 Mac 上解锁后再操作。" }
+            if !windows && message["locked"] as? Bool == true {
+                macLocked = true
+                status = "Mac 已锁屏"
+                if current.autoUnlock == true && message["unlock"] as? Bool == true {
+                    requestUnlock(automatically: true)
+                }
+            }
             if showScreen { updateStream() }
         case "locked":
-            notice = "Mac 已锁屏，请在 Mac 上解锁后再操作。"
+            if !windows {
+                macLocked = true
+                if !unlocking { status = "Mac 已锁屏" }
+            }
         case "pong":
+            if windows { updateWindowsDesktop(message) }
             if message["id"] as? Int == pingID {
                 let duration = lastPing.duration(to: clock.now).components
                 latency = Int(duration.seconds * 1000 + duration.attoseconds / 1_000_000_000_000_000)
@@ -333,14 +388,17 @@ final class RemoteController: ObservableObject {
                 cursorUpdates.send()
             }
         case "cur":
-            if showScreen, !windows, let x = message["x"] as? Double, let y = message["y"] as? Double,
+            if showScreen, supportsLocalCursor, message["visible"] as? Bool == false {
+                cursor.hide()
+                cursorUpdates.send()
+            } else if showScreen, supportsLocalCursor, let x = message["x"] as? Double, let y = message["y"] as? Double,
                let sequence = message["s"] as? Int {
                 let previous = cursor.position
                 cursor.report(CGPoint(x: x, y: y), through: sequence, now: ProcessInfo.processInfo.systemUptime)
                 if previous != cursor.position { cursorUpdates.send() }
             }
         case "curImg":
-            if showScreen && !windows { updateCursorImage(message) }
+            if showScreen && supportsLocalCursor { updateCursorImage(message) }
         case "error":
             failed(message["text"] as? String ?? "配对失败，请重新扫码。", retry: false)
         case "textReceipt":
@@ -349,9 +407,28 @@ final class RemoteController: ObservableObject {
                     : (message["text"] as? String ?? "电脑未能输入文字，草稿已保留。"))
             }
         case "reply":
-            if let text = message["text"] as? String, !text.isEmpty { notice = text }
+            guard let text = message["text"] as? String, !text.isEmpty else { return }
+            if unlocking {
+                switch text {
+                case "正在解锁 Mac……": return
+                case "Mac 已解锁", "Mac 没有锁屏":
+                    macLocked = false
+                    finishUnlock(status: "Mac 已连接")
+                    return
+                default:
+                    if text.contains("解锁") && message["ok"] as? Bool == false {
+                        finishUnlock(status: "Mac 已锁屏")
+                    }
+                }
+            }
+            notice = text
         default: break
         }
+    }
+
+    private func updateWindowsDesktop(_ message: [String: Any]) {
+        guard let blocked = message["secureDesktop"] as? Bool else { return }
+        status = blocked ? "Windows 锁屏或安全桌面" : "Windows 已连接"
     }
 
     func send(_ message: [String: Any]) {
@@ -363,7 +440,7 @@ final class RemoteController: ObservableObject {
         guard connected, dx.isFinite, dy.isFinite, dx != 0 || dy != 0 else { return }
         moveSequence += 1
         send(["t": "move", "dx": dx, "dy": dy, "s": moveSequence])
-        if showScreen && !windows {
+        if showScreen && supportsLocalCursor {
             cursor.move(by: CGPoint(x: dx, y: dy), sequence: moveSequence)
             cursorUpdates.send()
         }
@@ -374,7 +451,7 @@ final class RemoteController: ObservableObject {
         var message: [String: Any] = ["t": button == nil ? "moveTo" : "clickAt", "x": point.x, "y": point.y]
         if let button { message["b"] = button }
         send(message)
-        if showScreen && !windows {
+        if showScreen && supportsLocalCursor {
             cursor.place(at: point, now: ProcessInfo.processInfo.systemUptime)
             cursorUpdates.send()
         }
@@ -478,7 +555,8 @@ final class RemoteController: ObservableObject {
     private func subscribe(video: Bool) {
         guard active, showScreen, connected else { return }
         let profile = ScreenStreamProfile(viewport: viewMetrics, video: video, windows: windows,
-                                          adaptMac: adaptMacDisplay, tablet: UIDevice.current.userInterfaceIdiom == .pad)
+                                          localCursor: supportsLocalCursor, adaptMac: adaptMacDisplay,
+                                          tablet: UIDevice.current.userInterfaceIdiom == .pad)
         guard screenProfile != profile else { return }
         screenResize?.cancel()
         screenResize = nil

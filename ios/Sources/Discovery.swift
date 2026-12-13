@@ -90,7 +90,7 @@ final class LocalDiscovery: NSObject, ObservableObject, NetServiceBrowserDelegat
         let host = hostname.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
         let addresses = (sender.addresses ?? []).compactMap(Self.numericAddress)
         let address = RemoteAddress(host: host, port: sender.port, secure: false)
-        let name = host.components(separatedBy: ".").first ?? "Mac"
+        let name = sender.name
         bonjour[ObjectIdentifier(sender)] = DiscoveredComputer(
             name: name, address: address, ipAddresses: addresses, isBonjour: true)
         publish()
