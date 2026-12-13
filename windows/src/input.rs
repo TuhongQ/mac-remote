@@ -93,7 +93,7 @@ pub fn take_blocked() -> Option<String> {
 }
 
 /// 现在显示的是锁屏 / UAC 安全桌面（普通程序打不开这个桌面）
-fn secure_desktop() -> bool {
+pub fn secure_desktop() -> bool {
     use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDesktop, DESKTOP_READOBJECTS};
     let d = unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS) };
     if d.is_null() {

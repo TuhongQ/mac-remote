@@ -72,5 +72,28 @@ fn main() {
             Err(e)
         }
     };
+    let discovery = status.is_ok().then(|| advertise(port)).flatten();
     tray::run(status);
+    if let Some((daemon, service)) = discovery {
+        if let Ok(done) = daemon.unregister(&service) {
+            let _ = done.recv_timeout(std::time::Duration::from_secs(1));
+        }
+        let _ = daemon.shutdown();
+    }
+}
+
+fn advertise(port: u16) -> Option<(mdns_sd::ServiceDaemon, String)> {
+    use mdns_sd::{ServiceDaemon, ServiceInfo};
+
+    let result = (|| {
+        let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC-Remote".into());
+        let hostname: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        let instance = ServiceInfo::new("_watchbridge._tcp.local.", &name, &format!("{hostname}.local."),
+                                        "", port, &[("os", "windows")][..])?.enable_addr_auto();
+        let fullname = instance.get_fullname().to_owned();
+        let daemon = ServiceDaemon::new()?;
+        daemon.register(instance)?;
+        Ok::<_, mdns_sd::Error>((daemon, fullname))
+    })();
+    result.map_err(|error| log(format!("局域网自动发现未启动：{error}"))).ok()
 }

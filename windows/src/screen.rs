@@ -17,6 +17,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DrawIconEx, GetCursorInfo, GetIconInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, ICONINFO,
 };
+use windows_sys::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
 
 use crate::h264::H264;
 use crate::input::{dpi_scale, primary_bounds};
@@ -27,13 +28,39 @@ const MAX_INFLIGHT: u32 = 2;
 pub type SendBin = Box<dyn Fn(&[u8]) -> bool + Send + Sync>;
 
 struct State {
-    width: u32,
-    fps: u32,
+    profile: Profile,
     inflight: u32,
     alive: bool,
     gen: u64, // 每次重新订阅 +1：网页清空了画布 / 解码器，要从头（关键帧）发
-    video: bool,
     want_key: bool, // 手机要一个关键帧
+}
+
+#[derive(Clone, Copy)]
+pub struct Profile {
+    width: u32,
+    height: u32,
+    fps: u32,
+    video: bool,
+    local_cursor: bool,
+}
+
+impl Profile {
+    pub fn new(width: u32, height: u32, fps: u32, video: bool, local_cursor: bool) -> Self {
+        let limit = if video { 2560 } else { 1920 };
+        Self {
+            width: width.clamp(320, limit),
+            height: if height == 0 { limit } else { height.clamp(240, limit) },
+            fps: if fps == 0 { 30 } else { fps.clamp(2, 120) },
+            video,
+            local_cursor,
+        }
+    }
+
+    fn capture_size(self, width: i32, height: i32) -> (i32, i32) {
+        let scale = 1.0f64.min(self.width as f64 / width as f64).min(self.height as f64 / height as f64);
+        let even = |pixels: i32| ((pixels as f64 * scale).floor() as i32 & !1).max(2);
+        (even(width), even(height))
+    }
 }
 
 struct Sub {
@@ -54,29 +81,38 @@ pub fn info() -> (i32, i32) {
     ((((r.right - r.left) as f64) / k).round() as i32, (((r.bottom - r.top) as f64) / k).round() as i32)
 }
 
+pub fn cursor_position() -> Option<(f64, f64)> {
+    let mut cursor = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..unsafe { std::mem::zeroed() } };
+    if unsafe { GetCursorInfo(&mut cursor) } == 0 || cursor.flags & CURSOR_SHOWING == 0 {
+        return None;
+    }
+    let r = primary_bounds();
+    let p = cursor.ptScreenPos;
+    if p.x < r.left || p.x >= r.right || p.y < r.top || p.y >= r.bottom {
+        return None;
+    }
+    Some(((p.x - r.left) as f64 / (r.right - r.left) as f64,
+          (p.y - r.top) as f64 / (r.bottom - r.top) as f64))
+}
+
 /// 开始 / 更新看屏幕。key = 这条连接的标识
-pub fn subscribe(key: usize, width: u32, fps: u32, video: bool, send: impl FnOnce() -> SendBin) {
-    // 视频最宽 2560（软件编码，再大太吃 CPU）；图片最宽 1920
-    let width = width.clamp(320, if video { 2560 } else { 1920 });
-    let fps = if fps == 0 { 30 } else { fps.clamp(2, 120) };
+pub fn subscribe(key: usize, profile: Profile, send: impl FnOnce() -> SendBin) {
     let mut map = subs().lock().unwrap();
     if let Some(sub) = map.get(&key) {
         let mut st = sub.st.lock().unwrap();
-        st.width = width;
-        st.fps = fps;
+        st.profile = profile;
         st.inflight = 0;
         st.gen += 1;
-        st.video = video;
         sub.cv.notify_all();
         return;
     }
     let sub = Arc::new(Sub {
-        st: Mutex::new(State { width, fps, inflight: 0, alive: true, gen: 1, video, want_key: false }),
+        st: Mutex::new(State { profile, inflight: 0, alive: true, gen: 1, want_key: false }),
         cv: Condvar::new(),
         send: send(),
     });
     map.insert(key, sub.clone());
-    log(format!("屏幕镜像已开始（最宽 {width} 像素，最多 {fps} 帧/秒，{}）", if video { "视频" } else { "图片" }));
+    log(format!("屏幕镜像已开始（上限 {}×{}，{} 帧/秒）", profile.width, profile.height, profile.fps));
     thread::spawn(move || worker(sub));
 }
 
@@ -104,7 +140,23 @@ pub fn unsubscribe(key: usize) {
     }
 }
 
+struct StreamingWake;
+
+impl StreamingWake {
+    fn new() -> Self {
+        unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) };
+        Self
+    }
+}
+
+impl Drop for StreamingWake {
+    fn drop(&mut self) {
+        unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+    }
+}
+
 fn worker(sub: Arc<Sub>) {
+    let _wake = StreamingWake::new();
     let mut cap = Capturer::new();
     let mut last_hash = 0u64;
     let mut last_gen = 0u64;
@@ -114,7 +166,7 @@ fn worker(sub: Arc<Sub>) {
     let mut last_sent = Instant::now();
     loop {
         // 等回执：没回执的帧太多就先不截。1 秒还没回执就当丢了
-        let (width, fps, gen, video, want_key) = {
+        let (profile, gen, want_key) = {
             let mut st = sub.st.lock().unwrap();
             while st.alive && st.inflight >= MAX_INFLIGHT {
                 let (g, t) = sub.cv.wait_timeout(st, Duration::from_secs(1)).unwrap();
@@ -127,11 +179,12 @@ fn worker(sub: Arc<Sub>) {
                 return;
             }
             let k = std::mem::take(&mut st.want_key);
-            (st.width, st.fps, st.gen, st.video, k)
+            (st.profile, st.gen, k)
         };
+        let Profile { fps, video, .. } = profile;
         let t0 = Instant::now();
         let interval = Duration::from_secs_f64(1.0 / fps as f64);
-        match cap.grab(width) {
+        match cap.grab(profile) {
             Some((px, w, h)) => {
                 fails = 0;
                 let hash = fnv(&px);
@@ -302,14 +355,14 @@ impl Capturer {
         Capturer { screen: unsafe { GetDC(0 as HWND) }, full: None, small: None }
     }
 
-    /// 截主显示器，缩到不超过 max_w 宽。返回 BGRA 像素和宽高
-    fn grab(&mut self, max_w: u32) -> Option<(Vec<u8>, i32, i32)> {
+    /// 保持主显示器比例，在请求的串流尺寸内缩放。返回 BGRA 像素和宽高。
+    fn grab(&mut self, profile: Profile) -> Option<(Vec<u8>, i32, i32)> {
         if self.screen.is_null() {
             return None;
         }
         let r = primary_bounds();
         let (sw, sh) = (r.right - r.left, r.bottom - r.top);
-        if sw <= 0 || sh <= 0 {
+        if sw < 2 || sh < 2 {
             return None;
         }
         unsafe {
@@ -321,13 +374,14 @@ impl Capturer {
             if BitBlt(full.dc, 0, 0, sw, sh, self.screen, r.left, r.top, SRCCOPY) == 0 {
                 return None;
             }
-            draw_cursor(full.dc, r.left, r.top);
+            if !profile.local_cursor {
+                draw_cursor(full.dc, r.left, r.top);
+            }
 
-            let tw = (sw.min(max_w as i32)) & !1;
-            if tw >= sw {
+            let (tw, th) = profile.capture_size(sw, sh);
+            if (tw, th) == (sw, sh) {
                 return Some((full.pixels(), sw, sh));
             }
-            let th = (((tw as f64) * sh as f64 / sw as f64).round() as i32) & !1;
             if self.small.as_ref().map_or(true, |d| d.w != tw || d.h != th) {
                 self.small = None;
                 self.small = Dib::new(self.screen, tw, th);

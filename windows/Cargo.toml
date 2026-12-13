@@ -1,6 +1,6 @@
 [package]
 name = "pc-remote"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "PC 遥控：用 iPhone / iPad 遥控 Windows 电脑（Mac 遥控的 Windows 版，共用同一个网页遥控器）"
 
@@ -18,6 +18,7 @@ openh264 = "0.9"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "crypto", "x509-parser"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+mdns-sd = { version = "0.22.1", default-features = false }
 
 [dependencies.windows-sys]
 version = "0.59"

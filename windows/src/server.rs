@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -366,6 +366,10 @@ fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
 /// 执行一条遥控消息（输入动作），格式见 docs/开发说明.md 第 5 节
 pub fn handle_message(m: &Value, ip: &str, reply: &mut dyn FnMut(Value)) {
     let _g = INPUT_LOCK.lock();
+    handle_input(m, ip, reply);
+}
+
+fn handle_input(m: &Value, ip: &str, reply: &mut dyn FnMut(Value)) {
     let t = s(m, "t").unwrap_or("");
     if !matches!(t, "ping" | "") {
         input::wake();
@@ -455,6 +459,8 @@ pub fn handle_message(m: &Value, ip: &str, reply: &mut dyn FnMut(Value)) {
 /// 一个 WebSocket 连接的发送端：消息先排队，由连接自己的线程写出去（HTTPS 连接不能两个线程同时写）
 pub struct Ws {
     tx: Mutex<mpsc::Sender<Vec<u8>>>,
+    cursor_generation: AtomicU64,
+    applied_move: AtomicU64,
 }
 
 fn ws_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
@@ -504,9 +510,10 @@ fn websocket(mut stream: Conn, ctl: TcpStream, key: &str, ok: bool, ip: String, 
     }
     let secure = HTTPS_PORT.load(Ordering::Relaxed);
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
-    let ws = Arc::new(Ws { tx: Mutex::new(tx) });
+    let ws = Arc::new(Ws { tx: Mutex::new(tx), cursor_generation: AtomicU64::new(0), applied_move: AtomicU64::new(0) });
     log(format!("遥控已连接：{ip}"));
-    ws.send(&json!({"t": "hello", "https": secure, "page": page_hash(), "os": "windows", "textReceipt": true, "keyboardFocus": true}));
+    ws.send(&json!({"t": "hello", "https": secure, "page": page_hash(), "os": "windows", "textReceipt": true,
+                    "keyboardFocus": true, "localCursor": true, "secureDesktop": input::secure_desktop()}));
 
     // 输入动作在单独的线程里按顺序执行：某个动作卡住（比如打开程序很慢）时，画面和心跳照常
     let (itx, irx) = mpsc::channel::<Value>();
@@ -524,7 +531,27 @@ fn websocket(mut stream: Conn, ctl: TcpStream, key: &str, ok: bool, ip: String, 
     let mut tmp = vec![0u8; 65536];
     let mut message: Vec<u8> = Vec::new();
     let mut msg_op = 0u8;
+    let mut last_cursor_at = Instant::now();
+    let mut last_cursor = None;
     'outer: loop {
+        let cursor_generation = ws.cursor_generation.load(Ordering::Relaxed);
+        if cursor_generation == 0 {
+            last_cursor = None;
+        } else if last_cursor_at.elapsed() >= Duration::from_millis(16) {
+            last_cursor_at = Instant::now();
+            if let Ok(_guard) = INPUT_LOCK.try_lock() {
+                let point = screen::cursor_position();
+                let sequence = ws.applied_move.load(Ordering::Relaxed);
+                let current = (cursor_generation, point, sequence);
+                if last_cursor != Some(current) {
+                    last_cursor = Some(current);
+                    ws.send(&match point {
+                        Some((x, y)) => json!({"t": "cur", "x": x, "y": y, "s": sequence}),
+                        None => json!({"t": "cur", "visible": false, "s": sequence}),
+                    });
+                }
+            }
+        }
         // 先把排队的消息发出去
         let mut wrote = false;
         while let Ok(f) = rx.try_recv() {
@@ -638,20 +665,27 @@ fn on_ws_message(m: Value, ws: &Arc<Ws>, ip: &str, itx: &mpsc::Sender<Value>) {
             if m.get("on").and_then(|x| x.as_bool()) == Some(true) {
                 input::wake(); // 熄屏时看到的是黑屏，先点亮
                 let video = s(&m, "codec") == Some("h264");
+                let cursor = m["cursor"].as_bool() == Some(true);
                 ws.send(&json!({"t": "screen", "ok": true, "codec": if video { "h264" } else { "jpeg" }}));
                 let (w, h) = screen::info();
                 ws.send(&json!({"t": "screenInfo", "w": w, "h": h}));
                 let wsc = ws.clone();
-                screen::subscribe(key, num(&m, "w") as u32, num(&m, "fps") as u32, video, move || {
+                let profile = screen::Profile::new(num(&m, "w") as u32, num(&m, "h") as u32,
+                                                    num(&m, "fps") as u32, video, cursor);
+                screen::subscribe(key, profile, move || {
                     Box::new(move |b: &[u8]| wsc.frame(0x2, b))
                 });
+                let generation = ws.cursor_generation.load(Ordering::Relaxed);
+                ws.cursor_generation.store(if cursor { generation.wrapping_add(1).max(1) } else { 0 }, Ordering::Relaxed);
             } else {
+                ws.cursor_generation.store(0, Ordering::Relaxed);
                 screen::unsubscribe(key);
             }
         }
         "screenAck" => screen::ack(key),
         "screenKey" => screen::request_key(key),
-        "ping" => ws.send(&json!({"t": "pong", "id": m.get("id").cloned().unwrap_or(json!(0))})),
+        "ping" => ws.send(&json!({"t": "pong", "id": m.get("id").cloned().unwrap_or(json!(0)),
+                                  "secureDesktop": input::secure_desktop()})),
         "focusCheck" | "axAt" | "hitAt" | "fit" => {}
         "client" => log(format!(
             "{ip} 设备：{}，HTTPS {}，WebCodecs {}，证书可用 {}，{}，{}",
@@ -687,7 +721,8 @@ fn input_loop(irx: mpsc::Receiver<Value>, ws: Arc<Ws>, ip: String) {
                 if let Some(prev) = merged.last_mut() {
                     if s(prev, "t") == Some("move") {
                         let (dx, dy) = (num(prev, "dx") + num(&m, "dx"), num(prev, "dy") + num(&m, "dy"));
-                        *prev = json!({"t": "move", "dx": dx, "dy": dy});
+                        let sequence = m["s"].as_u64().or_else(|| prev["s"].as_u64());
+                        *prev = json!({"t": "move", "dx": dx, "dy": dy, "s": sequence});
                         continue;
                     }
                 }
@@ -697,7 +732,15 @@ fn input_loop(irx: mpsc::Receiver<Value>, ws: Arc<Ws>, ip: String) {
         for m in merged {
             let t0 = Instant::now();
             busy_begin(s(&m, "t").unwrap_or("?"));
-            handle_message(&m, &ip, &mut |r| ws.send(&r));
+            {
+                let _guard = INPUT_LOCK.lock();
+                handle_input(&m, &ip, &mut |r| ws.send(&r));
+                if s(&m, "t") == Some("move") {
+                    if let Some(sequence) = m["s"].as_u64() {
+                        ws.applied_move.store(sequence, Ordering::Relaxed);
+                    }
+                }
+            }
             check_text_focus(&m, &ws);
             busy_end();
             let used = t0.elapsed();

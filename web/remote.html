@@ -101,6 +101,14 @@ canvas.view{transform-origin:0 0}
 /* 手机自己画的 Mac 光标（参考 Glass）：手指一动就跟上 */
 #cur{position:absolute;left:0;top:0;pointer-events:none;z-index:3;display:none;will-change:transform}
 #cur img{display:block;width:100%;height:100%;image-rendering:auto}
+#cur svg{display:block;width:100%;height:100%}
+#cur:not(.shape) img,#cur.shape svg{display:none}
+#localCursorSetting[hidden]{display:none}
+#screenRail{display:none;position:absolute;right:7px;top:20%;bottom:14%;z-index:5;width:34px;flex-direction:column;align-items:center;gap:5px}
+body.screen-on #screenRail{display:flex}
+#railMode{border:0;border-radius:8px;background:#17212ed9;color:#fff;font-size:11px;padding:5px 2px;width:100%}
+#railTrack{position:relative;min-height:40px;flex:1;width:100%;touch-action:none;border-radius:8px;background:#17212e9c}
+#railThumb{position:absolute;left:12px;right:12px;top:50%;height:24px;transform:translateY(-50%);background:#f0f4fa;border-radius:6px;pointer-events:none}
 body.screen-on #cur.on{display:block}
 body.screen-on #hint,body.screen-on #legend{display:none}
 body.screen-on #pad{background:#000}
@@ -241,7 +249,8 @@ body #sheetKb.open.system-docked textarea{height:clamp(44px,calc((var(--H) - var
     <div id="pad">
       <canvas id="screen" class="view on" width="0" height="0"></canvas>
       <canvas id="screenGL" class="view" width="0" height="0"></canvas>
-      <div id="cur"><img alt=""></div>
+      <div id="cur"><img alt=""><svg viewBox="0 0 16 20" aria-hidden="true"><path d="M2 1 14 12 9 12 12 18 9 19 6 13 2 17Z" fill="#fff" stroke="#141922" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
+      <div id="screenRail"><button id="railMode" type="button" aria-label="切换滚动目标" hidden>电脑</button><div id="railTrack" tabindex="0" role="group" aria-label="滚动电脑页面，可用上下方向键"><div id="railThumb"></div></div></div>
       <div id="fps"></div>
       <div id="ipadStreamStatus"></div>
       <button id="scrClose" aria-label="关闭屏幕"><svg class="i"><use href="#i-x"/></svg></button>
@@ -325,7 +334,7 @@ body #sheetKb.open.system-docked textarea{height:clamp(44px,calc((var(--H) - var
     <label>看屏幕时全屏（按钮收进小圆点） <input type="checkbox" id="sImm"></label>
     <label class="mac-only">Mac 锁屏时自动解锁（先在 Mac 菜单栏设置密码） <input type="checkbox" id="sUnlock"></label>
     <label class="mac-only">Mac 复制东西时提示拷到手机 <input type="checkbox" id="sClip"></label>
-    <label class="mac-only">看屏幕时手机自己画光标（更跟手） <input type="checkbox" id="sCur"></label>
+    <label id="localCursorSetting">看屏幕时手机自己画光标（更跟手） <input type="checkbox" id="sCur"></label>
     <label>全屏时右边按钮一直显示（不自动收起） <input type="checkbox" id="sPin"></label>
     <label>全屏时 Mac 改用本机屏幕比例（铺满不留黑边） <input type="checkbox" id="sFit"></label>
     <label>Pencil 点到输入框时弹出手写板 <input type="checkbox" id="sScribble"></label>
@@ -458,10 +467,13 @@ function toast(msg, bad) {
 function haptic() { if (S.haptic) try { $('#hap').click(); } catch (e) {} }
 
 // ---------- 连的是 Mac 还是 Windows：按钮上的说法跟着换（发出的按键名不变，Windows 端自己翻译）----------
-let hostOS = 'mac', hostKeyboardFocus = false;
+let hostOS = 'mac', hostKeyboardFocus = false, hostCursor = true;
 function applyOS(m) {
   hostOS = m.os || 'mac';
   hostKeyboardFocus = hostOS === 'mac' || m.keyboardFocus === true;
+  hostCursor = hostOS === 'mac' || m.localCursor === true;
+  $('#localCursorSetting').hidden = !hostCursor;
+  if (m.secureDesktop === true) setStatus('wait', '电脑已锁屏或处于安全桌面');
   if (hostOS !== 'windows') return;
   document.title = 'PC 遥控';
   document.querySelectorAll('.mac-only').forEach(e => e.style.display = 'none');   // Windows 不能遥控解锁
@@ -490,7 +502,7 @@ function connect() {
   hostTextReceipt = false;
   ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(TOKEN)}`);
   ws.binaryType = 'arraybuffer';
-  ws.onopen = () => { lastRx = performance.now(); retry = 0; setStatus('ok', '已连接 ' + location.hostname); ping(); if (screenOn) subscribeScreen(); };
+  ws.onopen = () => { lastRx = performance.now(); retry = 0; setStatus('ok', '已连接 ' + location.hostname); ping(); };
   ws.onmessage = ev => {
     lastRx = performance.now();
     if (typeof ev.data !== 'string') { onScreenData(ev.data); return; }   // 二进制 = 屏幕画面
@@ -505,10 +517,14 @@ function connect() {
       if (pageVer && pageVer !== m.page) { location.reload(); return; }
       pageVer = m.page;
     }
-    if (m.t === 'hello') { if (m.https && location.protocol === 'http:') probeHttps(m.https); else reportClient(); return; }
+    if (m.t === 'hello') { if (screenOn) subscribeScreen(); if (m.https && location.protocol === 'http:') probeHttps(m.https); else reportClient(); return; }
     if (m.t === 'pong') {
       const t0 = pingSent[m.id]; delete pingSent[m.id];
-      if (t0) { latency = Math.round(performance.now() - t0); setStatus('ok', `已连接 ${location.hostname} · ${latency}ms`); }
+      if (t0) {
+        latency = Math.round(performance.now() - t0);
+        if (m.secureDesktop === true) setStatus('wait', '电脑已锁屏或处于安全桌面');
+        else setStatus('ok', `已连接 ${location.hostname} · ${latency}ms`);
+      }
     } else if (m.t === 'cur') {
       onCursor(m);
     } else if (m.t === 'curImg') {
@@ -1507,11 +1523,13 @@ function subscribeScreen() {
   resetVideo();
   clearTimeout(subscribeScreen.t1); clearTimeout(subscribeScreen.t2);
   subscribeScreen.t1 = setTimeout(reportVideo, 3000); subscribeScreen.t2 = setTimeout(reportVideo, 8000);
-  const msg = {t: 'screen', on: true, w: captureWidth(), fps: screenTargetFps(), ack: true, codec: VIDEO_OK && S.video ? 'h264' : 'jpeg',
-               cursor: !!S.localCursor && hostOS !== 'windows'};
+  const pixels = window.devicePixelRatio || 2;
+  const msg = {t: 'screen', on: true, w: hostOS === 'windows' ? Math.round(pad.clientWidth * pixels) : captureWidth(),
+               fps: screenTargetFps(), ack: true, codec: VIDEO_OK && S.video ? 'h264' : 'jpeg', cursor: !!S.localCursor && hostCursor};
+  if (hostOS === 'windows') msg.h = Math.round(pad.clientHeight * pixels);
   CUR.on = false; $('#cur').classList.remove('on'); pendMoves.length = 0;   // 等 Mac 报了光标位置再画
   const f = fitSize();
-  if (f) msg.fit = f;
+  if (f && hostOS !== 'windows') msg.fit = f;
   send(msg);
 }
 // 全屏看屏幕时，请 Mac 改用和这块屏幕一样的比例（点数），画面就能铺满。弹出键盘时屏幕变矮，不算
@@ -1858,6 +1876,50 @@ function screenPoint(cx, cy, clampIt) {
 // ---------- 手机上放大画面（参考 Glass）----------
 // 双指捏合只放大手机上看到的画面（Mac 不变）；触控板模式下视野跟着光标走，触摸屏模式下双指拖动视野
 const Z = {s: 1, x: 0, y: 0};
+const railTrack = $('#railTrack'), railMode = $('#railMode');
+let railPan = false, railGesture = null;
+function syncRail() {
+  const magnified = Z.s > 1.02;
+  if (!magnified) railPan = false;
+  railMode.hidden = !magnified;
+  railMode.textContent = railPan ? '画面' : '电脑';
+  railTrack.setAttribute('aria-label', railPan ? '上下移动放大的画面' : '滚动电脑页面');
+  const fraction = railPan ? clamp(-Z.y / (pad.clientHeight * (Z.s - 1) || 1), 0, 1) : 0.5;
+  $('#railThumb').style.top = `${12 + fraction * Math.max(0, railTrack.clientHeight - 24)}px`;
+}
+railMode.addEventListener('click', () => { railPan = !railPan; syncRail(); });
+for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+  $('#screenRail').addEventListener(type, event => event.stopPropagation());
+}
+function scrollRail(delta) {
+  if (railPan) panView(0, -delta * pad.clientHeight * (Z.s - 1) / Math.max(1, railTrack.clientHeight - 24));
+  else send({t: 'scroll', dx: 0, dy: -delta * S.scroll, p: 2, m: 0});
+}
+railTrack.addEventListener('pointerdown', event => {
+  if (railGesture || event.button !== 0) return;
+  stopMomentum();
+  railTrack.setPointerCapture(event.pointerId);
+  railGesture = {id: event.pointerId, y: padLocal(event.clientX, event.clientY).ly, pan: railPan};
+  if (!railPan) send({t: 'scroll', dx: 0, dy: 0, p: 1, m: 0});
+});
+railTrack.addEventListener('pointermove', event => {
+  if (railGesture?.id !== event.pointerId) return;
+  const y = padLocal(event.clientX, event.clientY).ly;
+  scrollRail(y - railGesture.y);
+  railGesture.y = y;
+});
+railTrack.addEventListener('lostpointercapture', event => {
+  if (railGesture?.id !== event.pointerId) return;
+  if (!railGesture.pan) send({t: 'scroll', dx: 0, dy: 0, p: 4, m: 0});
+  railGesture = null;
+});
+railTrack.addEventListener('keydown', event => {
+  if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+  event.preventDefault();
+  if (!railPan) send({t: 'scroll', dx: 0, dy: 0, p: 1, m: 0});
+  scrollRail(event.key === 'ArrowUp' ? -28 : 28);
+  if (!railPan) send({t: 'scroll', dx: 0, dy: 0, p: 4, m: 0});
+});
 function setZoom(s, x, y) {
   const W = pad.clientWidth, H = pad.clientHeight;
   s = clamp(s, 1, 5);
@@ -1865,6 +1927,7 @@ function setZoom(s, x, y) {
   const t = Z.s === 1 ? '' : `translate(${Z.x}px,${Z.y}px) scale(${Z.s})`;
   scr.style.transform = t; glView.style.transform = t;
   drawCursor();
+  syncRail();
 }
 function zoomBegin(m) {
   const c = padLocal(m.cx, m.cy);
@@ -1887,7 +1950,11 @@ const CUR = {on: false, x: 0.5, y: 0.5, hold: 0, img: null};
 const pendMoves = [];
 let moveSeq = 0;
 function onCursor(m) {
-  if (!S.localCursor) return;
+  if (!screenOn || !S.localCursor || !hostCursor) return;
+  if (m.visible === false) {
+    CUR.on = false; pendMoves.length = 0; $('#cur').classList.remove('on');
+    return;
+  }
   while (pendMoves.length && pendMoves[0].s <= m.s) pendMoves.shift();
   if (performance.now() > CUR.hold) { CUR.x = m.x; CUR.y = m.y; }
   if (!CUR.on) { CUR.on = true; $('#cur').classList.add('on'); }
@@ -1895,6 +1962,7 @@ function onCursor(m) {
 }
 function onCursorImg(m) {
   CUR.img = {w: m.w, h: m.h, hx: m.hx, hy: m.hy};
+  $('#cur').classList.add('shape');
   $('#cur img').src = 'data:image/png;base64,' + m.png;
   drawCursor();
 }
@@ -1912,7 +1980,8 @@ function cursorNow() {
 }
 function drawCursor(follow) {
   const el = $('#cur');
-  if (!CUR.on || !view.width || !CUR.img) return;
+  if (!CUR.on || !view.width) return;
+  const img = CUR.img || {w: 16, h: 20, hx: 2, hy: 1};
   const r = contentRect(), p = cursorNow();
   let px = r.ox + p.x * r.dw, py = r.oy + p.y * r.dh;
   // 触控板模式放大着：光标快出视野时，视野跟着移
@@ -1924,10 +1993,10 @@ function drawCursor(follow) {
     if (nx !== Z.x || ny !== Z.y) { setZoom(Z.s, nx, ny); return; }
   }
   const ppp = r.dw / (scrInfo.w || 1440) * Z.s;               // 每个 Mac 点在手机上多少 CSS 像素
-  const longest = Math.max(CUR.img.w, CUR.img.h) || 1;
+  const longest = Math.max(img.w, img.h) || 1;
   const k = clamp(ppp, 18 / longest, 56 / longest);          // 光标别太小也别太大
-  const w = CUR.img.w * k, h = CUR.img.h * k;
-  const x = Z.x + px * Z.s - CUR.img.hx * k, y = Z.y + py * Z.s - CUR.img.hy * k;
+  const w = img.w * k, h = img.h * k;
+  const x = Z.x + px * Z.s - img.hx * k, y = Z.y + py * Z.s - img.hy * k;
   el.style.width = w + 'px'; el.style.height = h + 'px';
   el.style.transform = `translate(${x}px,${y}px)`;
 }
